@@ -8,6 +8,8 @@ internal sealed class KeyStroke
     public KeyMods Mods;
     /// <summary>Розкладка, у якій символ зараз відображається на екрані.</summary>
     public IntPtr Shown;
+    /// <summary>Пауза між відпусканням і повторним натисканням цієї ж клавіші, мс (від'ємна — невідома чи автоповтор).</summary>
+    public double GapMs = -1;
 }
 
 internal enum CaseFix { None, Caps, TwoCaps, Sentence }
@@ -48,10 +50,22 @@ internal sealed class WordBuffer
     public bool CaseOnlyUndo;
     /// <summary>Скільки символів на екрані більше, ніж набрано клавішами (апостроф, вставлений разом із перекладом: vzx → м'яч).</summary>
     public int SpellExtra;
+    /// <summary>
+    /// Виправлено одрук чи пробіл: на екрані вже не те, що набрано клавішами Keys, тож ручні команди
+    /// мають спершу повернути текст (UndoText), а не рахувати символи за Keys.
+    /// </summary>
+    public bool TypoFixed;
+    /// <summary>Набране слово, яке скасування має додати у винятки (null — не додавати).</summary>
+    public string? TypoOriginal;
+    /// <summary>Попередні слова рядка до виправлення пробілу — щоб скасування їх відновило.</summary>
+    public List<string>? UndoRecent;
+    /// <summary>Як слово виглядало перед тим, як людина почала його стирати, — для журналу власних виправлень.</summary>
+    public string? Erased;
 
     public void Clear()
     {
-        Keys.Clear(); Trailing.Clear(); Prev = null; Recent.Clear(); UndoErase = 0; UndoText = null; UndoCommaAt = -1; ScreenText = null; SpellExtra = 0; NoAuto = CommaInserted = ManualLayout = CaseOnlyUndo = false;
+        Keys.Clear(); Trailing.Clear(); Prev = null; Recent.Clear(); UndoErase = 0; UndoText = null; UndoCommaAt = -1; ScreenText = null; SpellExtra = 0; NoAuto = CommaInserted = ManualLayout = CaseOnlyUndo = TypoFixed = false;
+        TypoOriginal = null; UndoRecent = null; Erased = null;
         AutoConverted = PrevConverted = AutoLayout = false; AutoCase = CaseFix.None; ArmedVersion = -1;
         Version++;
     }
@@ -97,6 +111,15 @@ internal sealed class KeyboardMonitor : IDisposable
     /// <summary>Чи треба слову апостроф («мясо»). Тоді пробіл затримується, щоб Word не встиг зробити свою автозаміну.</summary>
     public Func<string, bool>? NeedsApostrophe;
     public event Action<int>? ApostropheOnSpaceRequested;
+
+    /// <summary>Відкидати друге натискання клавіші, що «дзвенить».</summary>
+    public volatile bool BounceEnabled = true;
+    /// <summary>Друге натискання відкинуто (код клавіші, scan-код).</summary>
+    public event Action<uint, uint>? BounceFiltered;
+    private readonly BounceFilter _bounce = new();
+    private readonly KeyStats _keyStats;
+    // Час подій хука (KBDLLHOOKSTRUCT.time) має крок ~15 мс — для порога в 30 мс це надто грубо
+    private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
 
     private readonly Layouts _layouts;
     private readonly SynchronizationContext _ui;
@@ -148,8 +171,9 @@ internal sealed class KeyboardMonitor : IDisposable
     private Mod _lastTap = Mod.None;
     private int _lastTapAt;
 
-    public KeyboardMonitor(Layouts layouts, SynchronizationContext ui)
+    public KeyboardMonitor(Layouts layouts, SynchronizationContext ui, KeyStats keyStats)
     {
+        _keyStats = keyStats;
         _layouts = layouts;
         _ui = ui;
     }
@@ -242,6 +266,7 @@ internal sealed class KeyboardMonitor : IDisposable
         _lastTap = Mod.None;
         _downMod = Mod.None;
         _exclHwnd = IntPtr.Zero;
+        _bounce.Reset(); // відпускання клавіш без хуків ми не бачили
         ResetWord();
     }
 
@@ -362,6 +387,25 @@ internal sealed class KeyboardMonitor : IDisposable
                 return Native.CallNextHookEx(_kbHook, nCode, wParam, lParam);
             }
 
+            // «Дзвін» клавіші відкидаємо до всього іншого: ні програма, ні буфер слова зайвої літери не побачать
+            if (BounceFilter.Applies(k.vkCode))
+            {
+                double now = _clock.Elapsed.TotalMilliseconds;
+                if (up && _bounce.Up(k.vkCode, now)) return (IntPtr)1;
+                if (down)
+                {
+                    bool active = Enabled && !_excluded && !HotkeyCapture && !_ctrl && !_alt && !_win;
+                    if (_bounce.Down(k.vkCode, now, BounceEnabled && active))
+                    {
+                        _keyStats.Bounced(k.vkCode);
+                        uint vk = k.vkCode, scan = k.scanCode;
+                        if (BounceFiltered is { } h) _ui.Post(_ => h(vk, scan), null);
+                        return (IntPtr)1;
+                    }
+                    if (active && !_bounce.LastWasRepeat) _keyStats.Pressed(k.vkCode);
+                }
+            }
+
             if (!down) return Native.CallNextHookEx(_kbHook, nCode, wParam, lParam);
 
             // Будь-яка звичайна клавіша скасовує «тап» модифікатора
@@ -413,6 +457,9 @@ internal sealed class KeyboardMonitor : IDisposable
                     Post(UndoRequested);
                     return true;
                 }
+                // Після виправленого одруку екран розходиться з набраними клавішами — далі стежити за словом не можна
+                if (Word.TypoFixed) { Word.Clear(); return false; }
+                if (Word.Erased == null && Word.Keys.Count > 0) Word.Erased = Word.ScreenText ?? TextOf(Word.Keys);
                 if (Word.Trailing.Count > 0) Word.Trailing.RemoveAt(Word.Trailing.Count - 1);
                 else if (Word.Keys.Count > 0) Word.Keys.RemoveAt(Word.Keys.Count - 1);
                 Word.Version++;
@@ -477,7 +524,7 @@ internal sealed class KeyboardMonitor : IDisposable
             {
                 // Однобуквене слово, за яким іде рівно один пробіл, запам'ятовуємо як попереднє
                 bool oneSpace = hwnd == Word.Hwnd && Word.Keys.Count > 0 && Word.Trailing.Count == 1 && Word.Trailing[0] == ' ';
-                KeyStroke? prev = oneSpace && Word.Keys.Count == 1 && !Word.AutoConverted ? Word.Keys[0] : null;
+                KeyStroke? prev = oneSpace && Word.Keys.Count == 1 && !Word.AutoConverted && !Word.TypoFixed ? Word.Keys[0] : null;
                 string? prevText = oneSpace ? Word.ScreenText ?? TextOf(Word.Keys) : null;
                 var recent = new List<string>();
                 if (oneSpace && prevText != null)
@@ -496,7 +543,7 @@ internal sealed class KeyboardMonitor : IDisposable
                 if (hkl != Converter.OwnTarget) Word.ManualLayout = true;
             if (hkl == Converter.OwnTarget) Converter.OwnTarget = IntPtr.Zero;
             _lastHkl = hkl; _lastHklHwnd = hwnd;
-            Word.Keys.Add(new KeyStroke { Vk = vk, Scan = k.scanCode, Mods = mods, Shown = hkl });
+            Word.Keys.Add(new KeyStroke { Vk = vk, Scan = k.scanCode, Mods = mods, Shown = hkl, GapMs = _bounce.LastGapMs });
             Word.Version++;
             if (Word.Keys.Count == 1 && WordStarted is { } ws) _ui.Post(_ => ws(), null);
             if (AutoMode && Word.Keys.Count >= 4 && !Word.AutoConverted && !Word.NoAuto)

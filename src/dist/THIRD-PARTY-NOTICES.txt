@@ -16,3 +16,9 @@ UaSwitch вбудовує словники, підготовлені з відк
    https://github.com/LibreOffice/dictionaries/tree/master/uk_UA
    Ліцензія: Mozilla Public License 1.1 (MPL 1.1) — https://www.mozilla.org/MPL/1.1/
    Вихідні дані доступні за посиланням вище.
+
+3. Повний набір словоформ для виправлення одруків (forms.bin.gz)
+   Джерело: той самий словник hunspell (spell-uk / dict_uk), що й у пункті 2
+   https://github.com/LibreOffice/dictionaries/tree/master/uk_UA
+   Ліцензія: Mozilla Public License 1.1 (MPL 1.1)
+   Скрипт перетворення: src/model/build_forms.py

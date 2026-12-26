@@ -35,6 +35,9 @@ jobs:
       - name: Autostart regression tests
         run: bash tests/autostart/run.sh
 
+      - name: Тести одруків і журналу
+        run: bash tests/typos/run.sh
+
       - name: Пакування
         run: bash src/package.sh
 

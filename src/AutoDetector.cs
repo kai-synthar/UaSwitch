@@ -261,6 +261,9 @@ internal sealed class AutoDetector
         return cur.PrefixWeight(c) == 0 && alt.PrefixWeight(a) > EarlyAltWeight;
     }
 
+    /// <summary>Місце українського слова в частотному словнику (0 — найчастіше) або -1.</summary>
+    public int UaRank(string word) => _ua is { } ua && ua.Rank.TryGetValue(word, out int rank) ? rank : -1;
+
     /// <summary>Чи є слово (без хвостових розділових знаків) у словнику мови.</summary>
     public bool IsKnownWord(string text, bool isUa)
     {

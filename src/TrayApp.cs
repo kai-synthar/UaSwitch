@@ -14,6 +14,11 @@ internal sealed class TrayApp : ApplicationContext
     private readonly ForceList _forceList = new();
     private readonly Stats _stats = new();
     private readonly AutoReplace _replace = new();
+    private readonly TypoFixer _typos;
+    private readonly Journal _journal = new();
+    private readonly KeyStats _keyStats = new();
+    private readonly System.Windows.Forms.Timer _keyStatsTimer;
+    private JournalForm? _journalForm;
     private readonly KeyboardMonitor _monitor;
     private readonly Converter _converter;
     private readonly NotifyIcon _tray;
@@ -39,7 +44,9 @@ internal sealed class TrayApp : ApplicationContext
     {
         _layouts.Refresh();
         Log.Write($"Розкладки: UA=0x{(long)_layouts.Ua:X}, EN=0x{(long)_layouts.En:X}");
-        _monitor = new KeyboardMonitor(_layouts, SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
+        _monitor = new KeyboardMonitor(_layouts, SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext(), _keyStats);
+        _typos = new TypoFixer(_detector);
+        _keyStats.Load();
         _exceptions.Load();
         _forceList.Load();
         _stats.Load();
@@ -47,6 +54,8 @@ internal sealed class TrayApp : ApplicationContext
         {
             try { _detector.Load(); }
             catch (Exception ex) { Log.Write($"ПОМИЛКА завантаження словників: {ex}"); }
+            try { _typos.Load(); }
+            catch (Exception ex) { Log.Write($"ПОМИЛКА завантаження словоформ: {ex}"); }
             Native.TrimMemory(); // після завантаження лишається багато тимчасових даних
         });
         _replace.Load();
@@ -59,7 +68,8 @@ internal sealed class TrayApp : ApplicationContext
         Settings.MigrateAutostart();
         Settings.RefreshAutostart();
         Log.Write($"Запуск з «{Application.ExecutablePath}»");
-        _converter = new Converter(_layouts, _monitor, _detector, _exceptions, _forceList, _settings, _replace);
+        _converter = new Converter(_layouts, _monitor, _detector, _exceptions, _forceList, _settings, _replace, _typos, _journal, _keyStats);
+        _monitor.BounceFiltered += _converter.OnBounceFiltered;
         _monitor.IsAbbrev = _replace.Contains;
         _monitor.NeedsApostrophe = w => (_settings.FixApostrophe || _settings.FixG) &&
             _detector.FixSpelling(w.TrimEnd(".,!?;:\")»".ToCharArray()), '\'', _settings.FixApostrophe, _settings.FixG) != null;
@@ -75,14 +85,14 @@ internal sealed class TrayApp : ApplicationContext
             if (_settings.SkipPasswords) PasswordGuard.Warmup(Native.GetForegroundWindow());
         };
         _monitor.IsExcludedWindow = hwnd => _converter.IsExcludedApp(hwnd, out _) || GamePaused();
-        _converter.Notify += (title, text) => { _pendingRelease = null; _lastException = null; _tray.ShowBalloonTip(5000, title, text, ToolTipIcon.Info); };
+        _converter.Notify += (title, text) => { _lastException = null; _tray.ShowBalloonTip(5000, title, text, ToolTipIcon.Info); };
         _hotkeys = new HotkeyWindow(id =>
         {
             if (id == 1) _converter.TransliterateSelection();
             else if (id == 2) _converter.AmountSelection();
             else if (id == 3) _converter.CycleCase();
         });
-        _converter.ExceptionAdded += word => { _pendingRelease = null; _lastException = word; _lastExceptionAt = Environment.TickCount; _tray.ShowBalloonTip(6000, $"«{word}» більше не виправлятиметься",
+        _converter.ExceptionAdded += word => { _lastException = word; _lastExceptionAt = Environment.TickCount; _tray.ShowBalloonTip(6000, $"«{word}» більше не виправлятиметься",
             "Виправлення скасували Backspace, тож слово додано у винятки.\nПросто передумали? Натисніть тут — і слово знову виправлятиметься.", ToolTipIcon.Info); };
         _monitor.UndoRequested += _converter.UndoAuto;
         _converter.Corrected += OnCorrected;
@@ -115,9 +125,11 @@ internal sealed class TrayApp : ApplicationContext
         _miCase = new ToolStripMenuItem("", null, (_, _) => _converter.CycleCase(_monitor.LastWindow));
         menu.Items.Add(_miCase);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Додати в автозаміну…", null, (_, _) => AddReplacement());
+        menu.Items.Add("Журнал виправлень…", null, (_, _) => ShowJournal());
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Налаштування…", null, (_, _) => ShowSettings());
         menu.Items.Add("Довідка", null, (_, _) => ShowHelp());
-        menu.Items.Add("Перевірити оновлення", null, (_, _) => CheckForUpdates(manual: true));
         menu.Items.Add("Повідомити про проблему…", null, (_, _) => ReportProblem());
         menu.Items.Add("Вихід", null, (_, _) => ExitThread());
         menu.Opening += (_, _) => RefreshMenu();
@@ -126,8 +138,7 @@ internal sealed class TrayApp : ApplicationContext
         _tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowSettings(); };
         _tray.BalloonTipClicked += (_, _) =>
         {
-            if (_pendingRelease is { } r) { _pendingRelease = null; Updater.ShowNewVersion(r, _settings); }
-            else if (_lastException is { } word && Environment.TickCount - _lastExceptionAt < 8000)
+            if (_lastException is { } word && Environment.TickCount - _lastExceptionAt < 8000)
             {
                 _lastException = null;
                 _exceptions.Remove(word);
@@ -157,15 +168,10 @@ internal sealed class TrayApp : ApplicationContext
         _timer.Tick += (_, _) => { TrackForegroundApp(); ApplyAppLanguage(); _monitor.RefreshExcluded(); UpdateHooks(); UpdateIcon(); };
         _timer.Start();
 
-        // Автоперевірка оновлень (якщо ввімкнена): через хвилину після старту, далі раз на добу
-        _updateTimer = new System.Windows.Forms.Timer { Interval = 60_000 };
-        _updateTimer.Tick += (_, _) =>
-        {
-            _updateTimer.Interval = 3_600_000;
-            if (_settings.CheckUpdates && _settings.LastUpdateCheck != DateTime.Today.ToString("yyyy-MM-dd"))
-                CheckForUpdates(manual: false);
-        };
-        _updateTimer.Start();
+        // Лічильник клавіш пишемо на диск рідко: він змінюється з кожним натисканням
+        _keyStatsTimer = new System.Windows.Forms.Timer { Interval = 60_000 };
+        _keyStatsTimer.Tick += (_, _) => _keyStats.Save();
+        _keyStatsTimer.Start();
         UpdateIcon();
 
         Log.Write("Хуки та іконку встановлено");
@@ -323,7 +329,7 @@ internal sealed class TrayApp : ApplicationContext
         }
         catch { }
         string body = "Що сталося:\n\n\nЩо мало статися:\n\n\nУ якій програмі (Word, Chrome, Telegram…):\n\n" +
-                      $"---\nUaSwitch {Updater.Current}\nWindows {Environment.OSVersion.Version}\nРозкладки: {layouts}\n";
+                      $"---\nUaSwitch {Application.ProductVersion}\nWindows {Environment.OSVersion.Version}\nРозкладки: {layouts}\n";
         OpenUrl("https://github.com/uaswitch/UaSwitch/issues/new?body=" + Uri.EscapeDataString(body));
     }
 
@@ -356,7 +362,7 @@ internal sealed class TrayApp : ApplicationContext
         if (_settingsForm != null) { _settingsForm.Activate(); return; }
         _settingsForm = new SettingsForm(_settings, _exceptions, _forceList, _converter, _replace, _stats);
         _settingsForm.Changed += () => Apply(save: false); // кожна зміна зберігається й діє одразу
-        _settingsForm.CheckUpdatesRequested += () => CheckForUpdates(manual: true);
+        _settingsForm.JournalRequested += ShowJournal;
         _settingsForm.RestartRequested += () =>
         {
             Process.Start(new ProcessStartInfo(Application.ExecutablePath, "/restart") { UseShellExecute = false });
@@ -373,8 +379,33 @@ internal sealed class TrayApp : ApplicationContext
         _settingsForm.Activate();
     }
 
+    /// <summary>Меню → «Додати в автозаміну…». Ліве поле — останнє невиправлене слово, якого немає в словнику.</summary>
+    private void AddReplacement()
+    {
+        using var d = new ReplaceDialog(_converter.LastUnknownWord);
+        if (d.ShowDialog() != DialogResult.OK) return;
+        _replace.Add(d.Wrong, d.Right);
+        ReplacementsChanged();
+        _tray.ShowBalloonTip(3000, "Додано в автозаміну", $"{d.Wrong} → {d.Right}" +
+            (_settings.AutoReplace ? "" : "\nАвтозаміна зараз вимкнена: Налаштування → Автозаміна."), ToolTipIcon.Info);
+    }
+
+    /// <summary>Відкрите вікно налаштувань тримає власну копію списку й інакше записало б стару.</summary>
+    private void ReplacementsChanged() => _settingsForm?.ReloadReplacements();
+
+    private void ShowJournal()
+    {
+        if (_journalForm != null) { _journalForm.Activate(); return; }
+        _journalForm = new JournalForm(_journal, _keyStats, _layouts, _replace, ReplacementsChanged);
+        _journalForm.FormClosed += (_, _) => _journalForm = null;
+        _journalForm.Show();
+        _journalForm.Activate();
+    }
+
     private void Apply(bool save = true)
     {
+        _monitor.BounceEnabled = _settings.BounceFilter;
+        _journal.Enabled = _settings.Journal;
         _monitor.Enabled = _settings.Enabled;
         _monitor.PauseHotkeys = _settings.PauseHotkeys;
         _monitor.BackspaceUndo = _settings.BackspaceUndo;
@@ -595,46 +626,6 @@ internal sealed class TrayApp : ApplicationContext
         public void Dispose() { foreach (var id in _registered) Native.UnregisterHotKey(Handle, id); DestroyHandle(); }
     }
 
-    private System.Windows.Forms.Timer _updateTimer = null!;
-    private bool _checking;
-
-    /// <summary>Перевірка нової версії у фоні. Вручну — завжди показуємо результат; автоматично — лише якщо є нова.</summary>
-    private void CheckForUpdates(bool manual)
-    {
-        if (_checking) return;
-        _checking = true;
-        var ui = SynchronizationContext.Current;
-        Task.Run(() =>
-        {
-            var r = Updater.Fetch();
-            ui?.Post(_ =>
-            {
-                _checking = false;
-                if (r == null)
-                {
-                    if (manual) OpenUrl(Updater.ReleasesUrl); // немає зв'язку з GitHub — хай людина гляне сама
-                    return;
-                }
-                _settings.LastUpdateCheck = DateTime.Today.ToString("yyyy-MM-dd");
-                _settings.Save();
-                bool newer = r.Version > Updater.Current;
-                Log.Write($"Перевірка оновлень: остання {r.Version}, у вас {Updater.Current}");
-                if (newer && (manual || _settings.SkippedVersion != r.Version.ToString()))
-                {
-                    if (manual) Updater.ShowNewVersion(r, _settings);
-                    else
-                    {
-                        _pendingRelease = r;
-                        _tray.ShowBalloonTip(10000, $"Вийшла UaSwitch {r.Version}", "Клацніть, щоб побачити, що нового.", ToolTipIcon.Info);
-                    }
-                }
-                else if (manual)
-                    Dialogs.Info($"У вас остання версія — {Updater.Current}.", "UaSwitch");
-            }, null);
-        });
-    }
-
-    private Updater.Release? _pendingRelease;
     private string? _lastException;
     private int _lastExceptionAt;
 
@@ -668,15 +659,21 @@ internal sealed class TrayApp : ApplicationContext
         "українську чи англійську.\n" +
         "У вікнах, запущених від імені адміністратора, програма не працює\n" +
         "(обмеження Windows).\n\n" +
-        "Набраний текст ніде не зберігається і нікуди не передається.\n" +
-        "На диск записуються лише налаштування, винятки й автозаміна.\n\n" +
+        "Одруки: помлика → помилка, буквви → букви, «слов а» → «слова».\n" +
+        "Меню → «Додати в автозаміну…» — ваша власна пара помилка → правильно.\n\n" +
+        "Програма не звертається до мережі. На диск записуються налаштування,\n" +
+        "винятки, автозаміна, журнал виправлень (лише виправлені слова)\n" +
+        "і лічильник клавіш. Решта набраного тексту не зберігається.\n\n" +
         "Розробник: Ruslan Pichkar · uaswitch.github.io/UaSwitch",
         "UaSwitch — довідка"); }
 
     protected override void ExitThreadCore()
     {
         _timer.Stop();
+        _keyStatsTimer.Stop();
         _monitor.Dispose();
+        _keyStats.Save();
+        _journal.Flush();
         StickyKeys.Set(false);
         _indicator.Dispose();
         _tray.Visible = false;

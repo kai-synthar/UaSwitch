@@ -65,6 +65,14 @@ internal sealed class AutoReplace
         }
     }
 
+    /// <summary>Додає чи змінює одну пару й одразу зберігає.</summary>
+    public void Add(string abbr, string text)
+    {
+        var all = GetAll().Where(kv => !kv.Key.Equals(abbr, StringComparison.OrdinalIgnoreCase)).ToList();
+        all.Add(new KeyValuePair<string, string>(abbr, text));
+        SetAll(all);
+    }
+
     /// <summary>Чи починається якесь скорочення з цього тексту (щоб не перемикати розкладку посеред скорочення).</summary>
     public bool IsPrefix(string text)
     {

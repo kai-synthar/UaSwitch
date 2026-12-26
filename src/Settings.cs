@@ -44,10 +44,14 @@ internal sealed class Settings
     public bool BackspaceUndo { get; set; } = true;
     /// <summary>Скасоване виправлення додає слово у винятки.</summary>
     public bool UndoAddsException { get; set; } = true;
-    /// <summary>Раз на добу перевіряти на GitHub, чи вийшла нова версія. За замовчуванням вимкнено.</summary>
-    public bool CheckUpdates { get; set; }
-    public string SkippedVersion { get; set; } = "";
-    public string LastUpdateCheck { get; set; } = "";
+    /// <summary>Перестановка сусідніх літер і зайва літера: «помлика» → «помилка», «буквви» → «букви».</summary>
+    public bool FixTypos { get; set; } = true;
+    /// <summary>Пробіл натиснуто на одну літеру раніше чи пізніше: «слов а» → «слова».</summary>
+    public bool FixSpaceShift { get; set; } = true;
+    /// <summary>Відкидати друге натискання клавіші, що «дзвенить» (див. BounceFilter).</summary>
+    public bool BounceFilter { get; set; } = true;
+    /// <summary>Вести журнал виправлень corrections.tsv.</summary>
+    public bool Journal { get; set; } = true;
     /// <summary>Мітка мови біля курсора: off, switch (на мить після перемикання), text (над полями вводу), always.</summary>
     public string IndicatorMode { get; set; } = "switch";
     public bool IndicatorBig { get; set; }
@@ -161,9 +165,10 @@ internal sealed class Settings
                     case nameof(SkipPasswords): s.SkipPasswords = val; break;
                     case nameof(BackspaceUndo): s.BackspaceUndo = val; break;
                     case nameof(UndoAddsException): s.UndoAddsException = val; break;
-                    case nameof(CheckUpdates): s.CheckUpdates = val; break;
-                    case nameof(SkippedVersion): s.SkippedVersion = raw; break;
-                    case nameof(LastUpdateCheck): s.LastUpdateCheck = raw; break;
+                    case nameof(FixTypos): s.FixTypos = val; break;
+                    case nameof(FixSpaceShift): s.FixSpaceShift = val; break;
+                    case nameof(BounceFilter): s.BounceFilter = val; break;
+                    case nameof(Journal): s.Journal = val; break;
                     case nameof(Sound): s.Sound = val; break;
                     case nameof(IndicatorMode): s.IndicatorMode = raw; break;
                     case nameof(IndicatorBig): s.IndicatorBig = val; break;
@@ -220,9 +225,10 @@ internal sealed class Settings
                 $"{nameof(SkipPasswords)}={SkipPasswords.ToString().ToLower()}",
                 $"{nameof(BackspaceUndo)}={BackspaceUndo.ToString().ToLower()}",
                 $"{nameof(UndoAddsException)}={UndoAddsException.ToString().ToLower()}",
-                $"{nameof(CheckUpdates)}={CheckUpdates.ToString().ToLower()}",
-                $"{nameof(SkippedVersion)}={SkippedVersion}",
-                $"{nameof(LastUpdateCheck)}={LastUpdateCheck}",
+                $"{nameof(FixTypos)}={FixTypos.ToString().ToLower()}",
+                $"{nameof(FixSpaceShift)}={FixSpaceShift.ToString().ToLower()}",
+                $"{nameof(BounceFilter)}={BounceFilter.ToString().ToLower()}",
+                $"{nameof(Journal)}={Journal.ToString().ToLower()}",
                 $"{nameof(Sound)}={Sound.ToString().ToLower()}",
                 $"{nameof(IndicatorMode)}={IndicatorMode}",
                 $"{nameof(IndicatorBig)}={IndicatorBig.ToString().ToLower()}",

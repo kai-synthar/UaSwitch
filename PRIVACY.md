@@ -6,7 +6,8 @@ UaSwitch працює на рівні клавіатури, тому бачит�
 
 ## Набраний текст
 
-- **Лише в пам'яті.** Щоб виправляти розкладку й ставити коми, програма тримає в пам'яті поточне слово й кілька попередніх слів речення. Цей буфер очищається, коли ви клацаєте мишею, перемикаєте вікно або починаєте нове речення. На диск він не записується ніколи.
+- **Лише в пам'яті, крім виправлень.** Щоб виправляти розкладку й ставити коми, програма тримає в пам'яті поточне слово й кілька попередніх слів речення. Цей буфер очищається, коли ви клацаєте мишею, перемикаєте вікно або починаєте нове речення.
+- **Журнал виправлень (цей форк).** Кожне виправлення записується у файл `corrections.tsv`: час, вид, що було і що стало. Це окремі слова, а для ком — кілька слів навколо; решта тексту туди не потрапляє. Програма не видаляє записів. Вимикається: Налаштування → Одруки → «Вести журнал виправлень».
 - **Поля паролів.** У полях пароля (браузери, Telegram, звичайні вікна Windows) програма нічого не виправляє — навіть після «Показати пароль». «Слова» з цифрами чи символами (`Qwe12rty`, `p@ss`) теж не чіпає.
 - **Журнал роботи** містить лише технічні події («запущено», «хуки встановлено», «поле пароля»). Набраний текст у журнал не потрапляє. Журнал можна відкрити з налаштувань і перевірити.
 
@@ -19,6 +20,8 @@ UaSwitch працює на рівні клавіатури, тому бачит�
 | `settings.ini` | ваші налаштування (галочки) |
 | `autoreplace.txt` | ваші скорочення для автозаміни |
 | `exceptions.txt` | слова-винятки: додаються, коли ви скасовуєте виправлення клавішею Backspace |
+| `corrections.tsv` | журнал виправлень: виправлені слова, лише доповнюється |
+| `keys.txt` | скільки разів натиснуто й подвоєно кожну клавішу (лише суми, без тексту й порядку) |
 | `uaswitch.log` | журнал роботи (без набраного тексту) |
 
 Усі списки видно й можна редагувати в налаштуваннях. Щоб видалити все, закрийте програму й видаліть цю папку.
@@ -26,7 +29,7 @@ UaSwitch працює на рівні клавіатури, тому бачит�
 ## Мережа
 
 - **Ніякої телеметрії, аналітики, реклами чи облікових записів.**
-- Єдиний запит в інтернет — **перевірка нової версії**: коли ви натискаєте «Перевірити оновлення» або якщо ввімкнете щоденну перевірку (за замовчуванням вимкнена). Це один запит до публічного API GitHub (`api.github.com`, сторінка останнього релізу). Жодних ваших даних він не містить; програма нічого не завантажує й не встановлює сама.
+- **Програма не звертається до мережі взагалі.** У цьому форку перевірку нових версій вилучено разом із кодом. Посилання на сайт і «Повідомити про проблему…» лише відкривають ваш браузер, коли ви самі на них натискаєте.
 - Можна заблокувати UaSwitch у брандмауері Windows — програма повністю працюватиме без інтернету.
 
 ## Перевірка
@@ -45,18 +48,19 @@ UaSwitch works at the keyboard level, so it sees everything you type. This is wh
 
 ## Typed text
 
-- **Memory only.** To fix the layout and place commas, the app keeps the current word and the last few words of the sentence in memory. The buffer is cleared when you click the mouse, switch windows or start a new sentence. It is never written to disk.
+- **Memory only, except corrections.** To fix the layout and place commas, the app keeps the current word and the last few words of the sentence in memory. The buffer is cleared when you click the mouse, switch windows or start a new sentence.
+- **Correction journal (this fork).** Every correction is appended to `corrections.tsv`: time, kind, before, after. These are single words, or a few words around a comma; no other text is stored. The app never deletes entries. Turn it off in Settings → Одруки.
 - **Password fields.** In password fields (browsers, Telegram, standard Windows dialogs) the app does nothing, even after "Show password". It also never touches "words" that mix letters with digits or symbols (`Qwe12rty`, `p@ss`).
 - **The log** contains only technical events ("started", "hooks installed", "password field"). Typed text is never logged. You can open the log from Settings and check.
 
 ## Stored on disk
 
-Everything is in `%APPDATA%\UaSwitch`, as plain text files: `settings.ini` (your settings), `autoreplace.txt` (your auto-replace list), `exceptions.txt` (exception words, added when you undo a correction with Backspace), `uaswitch.log` (technical log, no typed text). All lists are visible and editable in Settings. To remove everything, quit the app and delete this folder.
+Everything is in `%APPDATA%\UaSwitch`, as plain text files: `settings.ini` (your settings), `autoreplace.txt` (your auto-replace list), `exceptions.txt` (exception words, added when you undo a correction with Backspace), `corrections.tsv` (correction journal), `keys.txt` (per-key press and double-press totals, no text), `uaswitch.log` (technical log, no typed text). All lists are visible and editable in Settings. To remove everything, quit the app and delete this folder.
 
 ## Network
 
 - **No telemetry, analytics, ads or accounts.**
-- The only network request is the **update check**: when you click "Check for updates", or daily if you enable it (off by default). It is a single request to GitHub's public API (`api.github.com`, latest release) and contains none of your data. The app never downloads or installs anything by itself.
+- **The app makes no network requests.** This fork removes the update check and its code. The website link and "Повідомити про проблему…" only open your browser when you click them.
 - You can block UaSwitch in Windows Firewall; it works fully offline.
 
 ## Verification

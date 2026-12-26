@@ -18,6 +18,9 @@ internal sealed class Converter
     private readonly ForceList _force;
     private readonly Settings _settings;
     private readonly AutoReplace _replace;
+    private readonly TypoFixer _typos;
+    private readonly Journal _journal;
+    private readonly KeyStats _keyStats;
     private readonly Dictionary<uint, string> _procNames = new();
     private bool _busy;
 
@@ -26,8 +29,11 @@ internal sealed class Converter
     /// <summary>Слово додано у винятки (після скасування Backspace) — щоб людина знала, куди воно поділося.</summary>
     public event Action<string>? ExceptionAdded;
 
-    public Converter(Layouts layouts, KeyboardMonitor monitor, AutoDetector detector, Exceptions exceptions, ForceList force, Settings settings, AutoReplace replace)
+    public Converter(Layouts layouts, KeyboardMonitor monitor, AutoDetector detector, Exceptions exceptions, ForceList force, Settings settings, AutoReplace replace, TypoFixer typos, Journal journal, KeyStats keyStats)
     {
+        _typos = typos;
+        _journal = journal;
+        _keyStats = keyStats;
         _replace = replace;
         _layouts = layouts;
         _monitor = monitor;
@@ -118,8 +124,11 @@ internal sealed class Converter
         {
             var w = _monitor.Word;
             if (w.Keys.Count == 0 || w.Hwnd != fg) return;
+            if (w.TypoFixed) { RevertComma(w); return; }
             if (w.AutoConverted) { RevertAuto(w, fg); return; }
+            string? was = TextOf(w.Keys, w.Keys[w.Keys.Count - 1].Shown);
             tail = Toggle(w, fg, withPrev: false, switchLayout: true);
+            if (was != null) _journal.Add(Journal.Layout, was, tail);
         }
         _extTail = tail; _extTick = Environment.TickCount; _extFg = fg;
         Corrected?.Invoke();
@@ -149,9 +158,11 @@ internal sealed class Converter
 
     private void RevertAuto(WordBuffer w, IntPtr fg)
     {
+        string? shownNow = w.ScreenText ?? TextOf(w.Keys, w.Keys[0].Shown);
         ApplyCaseFix(w.Keys, w.AutoCase); // та сама операція повертає регістр назад
         Toggle(w, fg, w.PrevConverted, w.AutoLayout, w.AutoFrom != IntPtr.Zero ? w.AutoFrom : null);
         w.AutoFrom = IntPtr.Zero;
+        if (shownNow != null) _journal.Add(Journal.Undone, shownNow, TextOf(w.Keys, w.Keys[0].Shown) ?? "");
         if (w.AutoOriginal != null && _settings.UndoAddsException)
         {
             _exceptions.Add(w.AutoOriginal); // запам'ятовуємо: це слово більше не виправляти
@@ -204,13 +215,13 @@ internal sealed class Converter
                 if (w.AutoCase == CaseFix.None && now != null && WantsSentenceCap(w, now))
                 {
                     ApplyCaseFix(w.Keys, CaseFix.Sentence);
-                    Toggle(w, fg, withPrev: false, switchLayout: false);
+                    _journal.Add(Journal.Case, now, Toggle(w, fg, withPrev: false, switchLayout: false));
                     w.AutoCase = CaseFix.Sentence;
                     w.CaseOnlyUndo = true; // Backspace прибере лише велику літеру, мова слова лишиться
                     w.ArmedVersion = w.Version;
                     corrected = true;
                 }
-                else corrected = TryComma(w);
+                else corrected = now != null && _layouts.IsUa(w.Keys[0].Shown) && TryTypo(w, now) || TryComma(w);
                 goto done;
             }
 
@@ -274,7 +285,10 @@ internal sealed class Converter
             if (fix == CaseFix.None && WantsSentenceCap(w, layout ? altText : curText)) fix = CaseFix.Sentence;
             if (!layout && fix == CaseFix.None)
             {
-                corrected = curIsUa && TryApostrophe(w, curText) || TryComma(w);
+                if (curIsUa) NoteOwnCorrection(w, curText);
+                corrected = curIsUa && !excepted && (TrySpaceShift(w, curText) || TryTypo(w, curText))
+                            || curIsUa && TryApostrophe(w, curText) || TryComma(w);
+                if (curIsUa && !corrected) RememberUnknown(curText);
                 goto done;
             }
 
@@ -289,7 +303,8 @@ internal sealed class Converter
             // Скасування лише великої літери не повинно додавати слово у винятки
             w.AutoOriginal = layout || fix != CaseFix.Sentence ? curText.ToLowerInvariant() : null;
             ApplyCaseFix(w.Keys, fix);
-            Toggle(w, fg, withPrev, layout, spell: layout);
+            string became = Toggle(w, fg, withPrev, layout, spell: layout);
+            _journal.Add(layout ? Journal.Layout : Journal.Case, curText, became);
             if (fix == CaseFix.Caps) TurnCapsOff();
             w.AutoConverted = true;
             w.PrevConverted = withPrev;
@@ -337,6 +352,9 @@ internal sealed class Converter
             var fixedWord = _detector.FixSpelling(curText.TrimEnd(".,!?;:\")»".ToCharArray()), '\'', _settings.FixApostrophe, _settings.FixG);
             if (fixedWord != null) return (fixedWord, "Апостроф чи «ґ» за словником.");
         }
+        if (curIsUa && _settings.FixTypos && !_detector.ShouldConvert(curText, altText, curIsUa)
+            && _typos.Fix(curText.TrimEnd(TrailingPunct.ToCharArray()), out int doubled) is { } typo)
+            return (typo, doubled >= 0 ? "Одрук: зайва літера." : "Одрук: сусідні літери помінялися місцями.");
 
         if (_detector.ShouldConvert(curText, altText, curIsUa))
             return (curIsUa ? altText : SpellUa(altText) ?? altText, curIsUa ? "Розпізнано як англійське слово — перекладемо на EN." : "Розпізнано як українське слово — перекладемо на UA.");
@@ -403,7 +421,7 @@ internal sealed class Converter
         else return false;
 
         w.AutoOriginal = ru.ToLowerInvariant();
-        Toggle(w, fg, withPrev: false, switchLayout: true, to: target);
+        _journal.Add(Journal.Layout, ru, Toggle(w, fg, withPrev: false, switchLayout: true, to: target));
         w.AutoFrom = cur;
         w.AutoLayout = true;
         w.AutoCase = CaseFix.None;
@@ -444,6 +462,7 @@ internal sealed class Converter
                 && !(dotAlt != null && dotAlt.IndexOfAny(AutoReplace.TrailPunct, 1) < 0 && _replace.TryMatch(dotAlt, out repl, out suffix)))
                 return false;
         }
+        _journal.Add(Journal.Abbreviation, typed, repl + suffix); // до підстановки {буфер}: вміст буфера обміну в журнал не потрапляє
         repl = ExpandVars(repl);
         string trailing = new string(w.Trailing.ToArray());
         string newText = repl + suffix + trailing;
@@ -515,7 +534,7 @@ internal sealed class Converter
             }
 
             w.AutoOriginal = curText.ToLowerInvariant();
-            Toggle(w, fg, withPrev, switchLayout: true);
+            _journal.Add(Journal.Layout, curText, Toggle(w, fg, withPrev, switchLayout: true));
             w.AutoConverted = true;
             w.PrevConverted = withPrev;
             w.AutoLayout = true;
@@ -542,6 +561,8 @@ internal sealed class Converter
         string trailing = new string(w.Trailing.ToArray());
         string tail = (where == 1 ? w.Recent[w.Recent.Count - 1] + " " : "") + word + trailing;
         Replace(" " + tail, ", " + tail);
+        _journal.Add(Journal.Comma, (where == 0 ? w.Recent[w.Recent.Count - 1] : w.Recent[w.Recent.Count - 2]) + " " + tail,
+                     (where == 0 ? w.Recent[w.Recent.Count - 1] : w.Recent[w.Recent.Count - 2]) + ", " + tail);
         w.UndoErase = tail.Length + 2;
         w.UndoText = " " + tail;
         int target = w.Recent.Count - 1 - where;          // слово, після якого стала кома
@@ -566,6 +587,7 @@ internal sealed class Converter
         string trailing = new string(w.Trailing.ToArray());
         string fixedText = left + text[p] + " " + right + trailing;
         Replace(text + trailing, fixedText);
+        _journal.Add(Journal.Space, text, fixedText);
         w.UndoErase = fixedText.Length;
         w.UndoText = text + trailing;
         w.ScreenText = left + text[p] + " " + right;
@@ -601,6 +623,19 @@ internal sealed class Converter
         for (int i = 0; i < w.UndoErase; i++) AddKey(inputs, VK_BACK);
         AddText(inputs, w.UndoText);
         Send(inputs);
+        if (w.TypoFixed)
+        {
+            _journal.Add(Journal.Undone, w.ScreenText ?? "", w.TypoOriginal ?? w.UndoText);
+            if (w.UndoRecent != null) { w.Recent.Clear(); w.Recent.AddRange(w.UndoRecent); }
+            if (w.TypoOriginal != null && _settings.UndoAddsException)
+            {
+                _exceptions.Add(w.TypoOriginal);
+                ExceptionAdded?.Invoke(w.TypoOriginal);
+            }
+            w.TypoFixed = false;
+            w.TypoOriginal = null;
+            w.UndoRecent = null;
+        }
         if (w.UndoCommaAt >= 0 && w.UndoCommaAt < w.Recent.Count && w.Recent[w.UndoCommaAt].EndsWith(","))
             w.Recent[w.UndoCommaAt] = w.Recent[w.UndoCommaAt].Substring(0, w.Recent[w.UndoCommaAt].Length - 1);
         w.UndoCommaAt = -1;
@@ -609,6 +644,91 @@ internal sealed class Converter
         w.CommaInserted = false;
         w.ArmedVersion = -1;
         w.NoAuto = true;
+    }
+
+    // ---------- Одруки ----------
+
+    private const string TrailingPunct = ".,!?;:\")»";
+
+    /// <summary>Останнє слово, якого немає в словнику й яке програма не виправила, — підказка для «Додати в автозаміну». Лише в пам'яті.</summary>
+    public string LastUnknownWord { get; private set; } = "";
+
+    private void RememberUnknown(string text)
+    {
+        string core = text.TrimEnd(TrailingPunct.ToCharArray());
+        if (core.Length >= 3 && core.All(IsWordChar) && _typos.Ready && !_typos.IsWord(core)) LastUnknownWord = core;
+    }
+
+    /// <summary>«помлика» → «помилка», «буквви» → «букви». Під замком, одразу після пробілу.</summary>
+    private bool TryTypo(WordBuffer w, string text)
+    {
+        if (!_settings.FixTypos || w.CommaInserted) return false;
+        string core = text.TrimEnd(TrailingPunct.ToCharArray());
+        if (core.Length == 0 || _exceptions.Blocks(core)) return false;
+        // Слово з великої посеред речення — найімовірніше, ім'я чи назва
+        if (char.IsUpper(core[0]) && w.Recent.Count > 0 && !SentenceEnded(w.Recent)) return false;
+        if (_typos.Fix(core, out int doubled) is not { } fixedCore) return false;
+
+        string tail = text.Substring(core.Length);
+        ReplaceTail(w, text, fixedCore + tail);
+        w.ScreenText = fixedCore + tail;
+        w.TypoOriginal = core.ToLowerInvariant();
+        if (doubled >= 0 && doubled < w.Keys.Count) _keyStats.Doubled(w.Keys[doubled].Vk, w.Keys[doubled].GapMs);
+        _journal.Add(Journal.Typo, core, fixedCore);
+        return true;
+    }
+
+    /// <summary>«слов а» → «слова», «слов аце» → «слова це». Під замком, одразу після пробілу.</summary>
+    private bool TrySpaceShift(WordBuffer w, string text)
+    {
+        if (!_settings.FixSpaceShift || w.CommaInserted || w.Recent.Count == 0) return false;
+        string prev = w.Recent[w.Recent.Count - 1];
+        string core = text.TrimEnd(TrailingPunct.ToCharArray()), tail = text.Substring(core.Length);
+        if (_exceptions.Blocks(prev)) return false;
+        if (prev.Length > 0 && char.IsUpper(prev[0]) && w.Recent.Count > 1 && !SentenceEnded(w.Recent.Take(w.Recent.Count - 1).ToList())) return false;
+        if (!_typos.FixSpace(prev, core, out var first, out var second)) return false;
+
+        ReplaceTail(w, prev + " " + text, (second.Length > 0 ? first + " " + second : first) + tail);
+        w.UndoRecent = w.Recent.ToList();
+        if (second.Length > 0) { w.Recent[w.Recent.Count - 1] = first; w.ScreenText = second + tail; }
+        else { w.Recent.RemoveAt(w.Recent.Count - 1); w.ScreenText = first + tail; }
+        _journal.Add(Journal.Space, prev + " " + core, second.Length > 0 ? first + " " + second : first);
+        return true;
+    }
+
+    /// <summary>
+    /// Передруковує кінець рядка (разом із пробілом після слова) від першої відмінності й готує скасування.
+    /// Спільний початок не чіпаємо: що менше стерто, то менше блимає екран.
+    /// </summary>
+    private void ReplaceTail(WordBuffer w, string was, string became)
+    {
+        string trailing = new string(w.Trailing.ToArray());
+        int same = 0;
+        while (same < was.Length && same < became.Length && was[same] == became[same]) same++;
+        string oldTail = was.Substring(same) + trailing, newTail = became.Substring(same) + trailing;
+        Replace(oldTail, newTail);
+        w.UndoErase = newTail.Length;
+        w.UndoText = oldTail;
+        w.CommaInserted = true; // спільний механізм скасування через Backspace
+        w.TypoFixed = true;
+        w.ArmedVersion = w.Version;
+    }
+
+    /// <summary>Людина сама стерла частину слова й дописала правильно — у журнал, як підказка для автозаміни.</summary>
+    private void NoteOwnCorrection(WordBuffer w, string text)
+    {
+        if (w.Erased == null) return;
+        string before = w.Erased.TrimEnd(TrailingPunct.ToCharArray()), after = text.TrimEnd(TrailingPunct.ToCharArray());
+        w.Erased = null;
+        if (_typos.IsOwnCorrection(before, after)) _journal.Add(Journal.Own, before, after);
+    }
+
+    /// <summary>Друге натискання клавіші, що «дзвенить», відкинуто: журнал і сигнал.</summary>
+    public void OnBounceFiltered(uint vk, uint scan)
+    {
+        string? c = _layouts.CharFor(vk, scan, KeyMods.None, Native.ForegroundLayout(out _));
+        if (c != null && c != " ") _journal.Add(Journal.Bounce, c + c, c);
+        Corrected?.Invoke();
     }
 
     /// <summary>Стирає old (з кінця) і набирає new.</summary>
@@ -734,6 +854,7 @@ internal sealed class Converter
 
         string trailing = new string(w.Trailing.ToArray());
         Replace(text + trailing, fixedCore + tail + trailing);
+        _journal.Add(Journal.Apostrophe, text, fixedCore + tail);
         w.UndoErase = fixedCore.Length + tail.Length + trailing.Length;
         w.UndoText = text + trailing;
         w.ScreenText = fixedCore + tail;
@@ -767,6 +888,7 @@ internal sealed class Converter
                             var inputs = new List<Native.INPUT>();
                             for (int i = 0; i < text.Length; i++) AddKey(inputs, VK_BACK);
                             AddText(inputs, fixedCore + tail + " ");
+                            _journal.Add(Journal.Apostrophe, core, fixedCore);
                             Send(inputs, guard: false); // пробілу ще не було — автозаміна Word не встигла спрацювати
 
                             w.Trailing.Add(' ');

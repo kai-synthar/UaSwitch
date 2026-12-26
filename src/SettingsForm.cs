@@ -14,7 +14,7 @@ internal sealed class SettingsForm : Form
     private readonly Stats? _stats;
     private readonly TextBox _sandboxInput = new();
     private readonly Label _sandboxResult = new(), _sandboxReason = new();
-    private readonly CheckBox _enabled, _auto, _early, _comma, _space, _caps, _twoCaps, _sentence, _apostrophe, _g, _cyrEn, _cyrUa, _passwords, _bsUndo, _undoExc, _sound, _flash, _updates, _autostart, _pause, _dShift, _dCtrl, _capsSwitch, _translit, _amount, _case, _replaceOn,
+    private readonly CheckBox _enabled, _auto, _early, _comma, _space, _caps, _twoCaps, _sentence, _apostrophe, _g, _cyrEn, _cyrUa, _passwords, _bsUndo, _undoExc, _sound, _flash, _typos, _spaceShift, _bounce, _journal, _autostart, _pause, _dShift, _dCtrl, _capsSwitch, _translit, _amount, _case, _replaceOn,
         _indBig, _indNum, _indFull, _manual, _games, _sticky;
     private readonly AutoReplace _replace;
     private readonly ListView _replaceList = new();
@@ -23,8 +23,8 @@ internal sealed class SettingsForm : Form
     private readonly TextBox _wordInput = new(), _forceInput = new();
     /// <summary>Будь-яка зміна вже збережена — застосувати її.</summary>
     public event Action? Changed;
-    /// <summary>Натиснуто «Перевірити оновлення».</summary>
-    public event Action? CheckUpdatesRequested;
+    /// <summary>Натиснуто «Відкрити журнал виправлень».</summary>
+    public event Action? JournalRequested;
     /// <summary>Імпортовано налаштування — програму треба перезапустити.</summary>
     public event Action? RestartRequested;
     private bool _ready;
@@ -75,9 +75,19 @@ internal sealed class SettingsForm : Form
         _undoExc = Check(general, "Скасоване слово більше не виправляти  (додавати у винятки)", _s.UndoAddsException);
         _sound = Check(general, "Тихий звук при виправленні", _s.Sound);
         _flash = Check(general, "Підсвічувати іконку при виправленні", _s.Flash);
-        _updates = Check(general, "Повідомляти про нові версії  (раз на добу перевіряє GitHub)", _s.CheckUpdates);
         _autostart = Check(general, "Запускати разом з Windows", SafeAutostart());
         AddLink(general, "Відкрити журнал роботи", () => OpenNotepad(Log.FilePath));
+
+        // ---- Одруки ----
+        var typos = Page("Одруки");
+        _typos = Check(typos, "Виправляти переставлені й зайві літери  (помлика → помилка, буквви → букви)", _s.FixTypos);
+        _spaceShift = Check(typos, "Виправляти пробіл не на своєму місці  (слов а → слова)", _s.FixSpaceShift);
+        _bounce = Check(typos, "Відкидати подвійні натискання зношених клавіш", _s.BounceFilter);
+        _journal = Check(typos, "Вести журнал виправлень", _s.Journal);
+        AddLink(typos, "Відкрити журнал виправлень", () => JournalRequested?.Invoke());
+        AddLabel(typos, "\nЛише українська. Слова з великої літери посеред речення не чіпаються.\n" +
+                        "Backspace одразу після виправлення повертає слово й додає його у винятки.\n\n" +
+                        "Журнал зберігає лише виправлені слова і лише на цьому комп'ютері.\nПрограма ніколи не видаляє з нього записів.");
 
         // ---- Гарячі клавіші ----
         var keys = Page("Гарячі клавіші");
@@ -211,20 +221,19 @@ internal sealed class SettingsForm : Form
         io.Controls.Add(exp); io.Controls.Add(imp);
         Flow(extra).Controls.Add(io);
 
-        tabs.TabPages.AddRange(new[] { general, keys, apps, words, sandbox, statsPage, repl, look, extra });
+        tabs.TabPages.AddRange(new[] { general, typos, keys, apps, words, sandbox, statsPage, repl, look, extra });
 
         // Нижня смужка: версія ліворуч, підказка про автозбереження праворуч
         var bottom = new Panel { Dock = DockStyle.Bottom, Height = 48 };
-        const string update = "Перевірити оновлення", site = "uaswitch.github.io";
+        const string site = "uaswitch.github.io";
         var about = new LinkLabel
         {
-            Text = $"Версія {version} · {update}\nRuslan Pichkar · {site}",
+            Text = $"Версія {version}\nRuslan Pichkar · {site}",
             AutoSize = true, Dock = DockStyle.Left, Padding = new Padding(8, 6, 0, 0), LinkColor = SystemColors.GrayText,
         };
         about.Links.Clear();
-        about.Links.Add(about.Text.IndexOf(update), update.Length, "update");
         about.Links.Add(about.Text.IndexOf(site), site.Length, "https://uaswitch.github.io/UaSwitch/");
-        about.LinkClicked += (_, e) => { if ((string)e.Link.LinkData == "update") { CheckUpdatesRequested?.Invoke(); return; } try { Process.Start(new ProcessStartInfo((string)e.Link.LinkData) { UseShellExecute = true }); } catch { } };
+        about.LinkClicked += (_, e) => { try { Process.Start(new ProcessStartInfo((string)e.Link.LinkData) { UseShellExecute = true }); } catch { } };
         var hint = new Label
         {
             Text = "Зміни зберігаються одразу", AutoSize = true, Dock = DockStyle.Right,
@@ -235,7 +244,7 @@ internal sealed class SettingsForm : Form
 
         // Бічне меню: іконки Segoe Fluent Icons / MDL2 Assets
         var nav = new NavBar { Dock = DockStyle.Left, Width = 200 };
-        var glyphs = new[] { "", "", "", "", "", "", "", "", "" };
+        var glyphs = new[] { "", "\uE8D2", "", "", "", "", "", "", "", "" };
         for (int i = 0; i < tabs.TabPages.Count; i++) nav.Add(glyphs[i], tabs.TabPages[i].Text);
         var title = new Label
         {
@@ -251,7 +260,7 @@ internal sealed class SettingsForm : Form
         Controls.Add(bottom);
 
         // Автозбереження: кожна галочка зберігається й застосовується одразу
-        foreach (var c in new[] { _enabled, _auto, _early, _comma, _space, _caps, _twoCaps, _sentence, _apostrophe, _g, _cyrEn, _cyrUa, _passwords, _bsUndo, _undoExc, _sound, _flash, _updates,
+        foreach (var c in new[] { _enabled, _auto, _early, _comma, _space, _caps, _twoCaps, _sentence, _apostrophe, _g, _cyrEn, _cyrUa, _passwords, _bsUndo, _undoExc, _sound, _flash, _typos, _spaceShift, _bounce, _journal,
                                   _pause, _dShift, _dCtrl, _capsSwitch, _translit, _amount, _case, _replaceOn,
                                   _indBig, _indNum, _indFull, _manual, _games, _sticky })
             c.CheckedChanged += (_, _) => Save();
@@ -292,7 +301,10 @@ internal sealed class SettingsForm : Form
         _s.FixG = _g.Checked;
         _s.FixOtherCyrillic = _cyrEn.Checked;
         _s.FixUaInRu = _cyrUa.Checked;
-        _s.CheckUpdates = _updates.Checked;
+        _s.FixTypos = _typos.Checked;
+        _s.FixSpaceShift = _spaceShift.Checked;
+        _s.BounceFilter = _bounce.Checked;
+        _s.Journal = _journal.Checked;
         _s.SkipPasswords = _passwords.Checked;
         _s.BackspaceUndo = _bsUndo.Checked;
         _s.UndoAddsException = _undoExc.Checked;
@@ -403,6 +415,13 @@ internal sealed class SettingsForm : Form
 
     // ---------- Автозаміна: редактор ----------
 
+    /// <summary>Перечитати список автозаміни (пару додали з меню іконки чи з журналу).</summary>
+    public void ReloadReplacements()
+    {
+        _replaceList.Items.Clear();
+        foreach (var kv in _replace.GetAll()) _replaceList.Items.Add(Row(kv.Key, kv.Value));
+    }
+
     private void BuildReplaceEditor(TabPage p)
     {
         _replaceList.View = View.Details;
@@ -411,7 +430,7 @@ internal sealed class SettingsForm : Form
         _replaceList.Size = new Size(450, 150);
         _replaceList.Columns.Add("Скорочення", 110);
         _replaceList.Columns.Add("Текст", 300);
-        foreach (var kv in _replace.GetAll()) _replaceList.Items.Add(Row(kv.Key, kv.Value));
+        ReloadReplacements();
 
         var abbr = new TextBox { Width = 150 };
         var text = new TextBox { Multiline = true, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical, Size = new Size(450, 76) };
