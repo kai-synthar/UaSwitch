@@ -286,7 +286,7 @@ internal sealed class Converter
             if (!layout && fix == CaseFix.None)
             {
                 if (curIsUa) NoteOwnCorrection(w, curText);
-                corrected = curIsUa && !excepted && (TrySpaceShift(w, curText) || TryTypo(w, curText))
+                corrected = curIsUa && !excepted && (TrySpaceShift(w, curText) || TrySplitGlued(w, curText) || TryTypo(w, curText))
                             || curIsUa && TryApostrophe(w, curText) || TryComma(w);
                 if (curIsUa && !corrected) RememberUnknown(curText);
                 goto done;
@@ -352,6 +352,8 @@ internal sealed class Converter
             var fixedWord = _detector.FixSpelling(curText.TrimEnd(".,!?;:\")»".ToCharArray()), '\'', _settings.FixApostrophe, _settings.FixG);
             if (fixedWord != null) return (fixedWord, "Апостроф чи «ґ» за словником.");
         }
+        if (curIsUa && _settings.FixSpaceShift && TypoFixer.SplitGlued(curText.TrimEnd(TrailingPunct.ToCharArray())) is { } split)
+            return (split, "Пропущено пробіл або дефіс.");
         if (curIsUa && _settings.FixTypos && !_detector.ShouldConvert(curText, altText, curIsUa)
             && _typos.Fix(curText.TrimEnd(TrailingPunct.ToCharArray()), out int doubled) is { } typo)
             return (typo, doubled >= 0 ? "Одрук: зайва літера." : "Одрук: сусідні літери помінялися місцями.");
@@ -693,6 +695,25 @@ internal sealed class Converter
         if (second.Length > 0) { w.Recent[w.Recent.Count - 1] = first; w.ScreenText = second + tail; }
         else { w.Recent.RemoveAt(w.Recent.Count - 1); w.ScreenText = first + tail; }
         _journal.Add(Journal.Space, prev + " " + core, second.Length > 0 ? first + " " + second : first);
+        return true;
+    }
+
+    /// <summary>«хібащо» → «хіба що». Під замком, одразу після пробілу.</summary>
+    private bool TrySplitGlued(WordBuffer w, string text)
+    {
+        if (!_settings.FixSpaceShift || w.CommaInserted) return false;
+        string core = text.TrimEnd(TrailingPunct.ToCharArray()), tail = text.Substring(core.Length);
+        if (core.Length == 0 || _exceptions.Blocks(core)) return false;
+        if (TypoFixer.SplitGlued(core) is not { } split) return false;
+
+        ReplaceTail(w, text, split + tail);
+        w.UndoRecent = w.Recent.ToList();
+        // Далі це два окремі слова: від останнього («що») залежить, чи ставити кому перед наступним
+        int space = split.LastIndexOf(' ');
+        if (space > 0) w.Recent.Add(split.Substring(0, space));
+        w.ScreenText = split.Substring(space + 1) + tail;
+        w.TypoOriginal = core.ToLowerInvariant();
+        _journal.Add(Journal.Space, core, split);
         return true;
     }
 

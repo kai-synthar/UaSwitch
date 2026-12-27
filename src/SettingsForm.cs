@@ -81,7 +81,7 @@ internal sealed class SettingsForm : Form
         // ---- Одруки ----
         var typos = Page("Одруки");
         _typos = Check(typos, "Виправляти переставлені й зайві літери  (помлика → помилка, буквви → букви)", _s.FixTypos);
-        _spaceShift = Check(typos, "Виправляти пробіл не на своєму місці  (слов а → слова)", _s.FixSpaceShift);
+        _spaceShift = Check(typos, "Виправляти пробіл не на своєму місці  (слов а → слова, хібащо → хіба що)", _s.FixSpaceShift);
         _bounce = Check(typos, "Відкидати подвійні натискання зношених клавіш", _s.BounceFilter);
         _journal = Check(typos, "Вести журнал виправлень", _s.Journal);
         AddLink(typos, "Відкрити журнал виправлень", () => JournalRequested?.Invoke());

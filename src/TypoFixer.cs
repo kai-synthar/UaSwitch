@@ -26,6 +26,17 @@ internal sealed class TypoFixer
     private const string Vowels = "аеєиіїоуюя";
     private const string OneLetterWords = "аієуовзйя";
 
+    /// <summary>
+    /// Злиті сполуки зі «що», яких немає у словнику. Саме список, а не вгадування за закінченням:
+    /// «якщо», «нащо», «тощо», «абищо» — правильні слова, і розділяти їх не можна.
+    /// </summary>
+    private static readonly Dictionary<string, string> Glued = new()
+    {
+        ["хібащо"] = "хіба що", ["тількищо"] = "тільки що", ["томущо"] = "тому що", ["покищо"] = "поки що",
+        ["майжещо"] = "майже що", ["ледвещо"] = "ледве що", ["дармащо"] = "дарма що", ["невжещо"] = "невже що",
+        ["будьщо"] = "будь-що",
+    };
+
     private readonly AutoDetector _detector;
     private volatile WordSet? _forms;
 
@@ -116,6 +127,10 @@ internal sealed class TypoFixer
         }
         return false;
     }
+
+    /// <summary>«хібащо» → «хіба що» (велика перша літера зберігається) або null.</summary>
+    public static string? SplitGlued(string word) =>
+        IsSimpleCase(word) && Glued.TryGetValue(word.ToLowerInvariant(), out var split) ? WithCaseOf(word, split) : null;
 
     /// <summary>
     /// Чи схоже, що людина сама виправила одрук: було неіснуюче слово, стало існуюче, різниця — одна-дві літери.
